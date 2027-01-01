@@ -476,7 +476,37 @@ const leve = () => TOUCH && !gfx;
 const mini = m => { if (!TOUCH || Math.max(m.width, m.height) < 1000) return m; const c = document.createElement("canvas"); c.width = m.width >> 1; c.height = m.height >> 1; const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(m, 0, 0, c.width, c.height); return c; };
 /* celulares mais antigos não sabem abrir os modelos compactados: busca um leitor pronto */
 if (!("DecompressionStream" in window)) window.DecompressionStream = class { constructor(){ const L = []; const q = new TransformStream({transform(c){ L.push(c); }, async flush(k){ const {gunzipSync} = await import("https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js"), b = new Uint8Array(L.reduce((n, c) => n + c.length, 0)); let o = 0; for (const c of L) { b.set(c, o); o += c.length; } k.enqueue(gunzipSync(b)); }}); this.readable = q.readable; this.writable = q.writable; } };
-$("cv").addEventListener("webglcontextlost", e => { e.preventDefault(); if (gfx) store.set(GFXK, 0); say(gfx ? "O aparelho ficou sem memória de vídeo. Recarregue a página: o jogo vai abrir na qualidade Baixa." : "O aparelho ficou sem memória de vídeo. Feche outros aplicativos e recarregue a página."); });
+const avisoTela = (a, b) => { let d = $("abrindo"); if (!d) { d = el("div"); d.id = "abrindo"; d.append(el("span", "", a), el("small", "", b)); document.body.append(d); } else { d.firstChild.textContent = a; d.lastChild.textContent = b; } };
+$("cv").addEventListener("webglcontextlost", () => { if (gfx) store.set(GFXK, 0); if (TOUCH) avisoTela("O celular ficou sem memória de vídeo.", "Feche outros aplicativos e recarregue a página. O jogo vai abrir na qualidade Baixa."); }); $("cv").addEventListener("webglcontextrestored", () => TOUCH && $("abrindo")?.remove());
+/* celular: a mesma luz com menos contas. Lâmpadas apagadas são puladas e o reflexo usa uma amostra só */
+if (TOUCH) { const S = THREE.ShaderChunk, r = (k, a, b) => { if (!S[k].includes(a)) console.warn("luz", k); S[k] = S[k].replaceAll(a, b); };
+  r("lights_fragment_begin", "RE_Direct( directLight,", "if ( directLight.visible ) RE_Direct( directLight,");
+  /* lâmpada apagada não faz conta nenhuma */
+  r("lights_fragment_begin", "getPointLightInfo( pointLight, geometryPosition, directLight );", "directLight.visible = false; if ( pointLight.color.r > 0. ) getPointLightInfo( pointLight, geometryPosition, directLight );");
+  r("lights_fragment_begin", "getSpotLightInfo( spotLight, geometryPosition, directLight );", "directLight.visible = false; if ( spotLight.color.r > 0. ) getSpotLightInfo( spotLight, geometryPosition, directLight );");
+  r("lights_physical_pars_fragment", "reflectedLight.directSpecular += irradiance * BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material );", "if ( dotNL > 0. ) { vec3 hv = normalize( directLight.direction + geometryViewDir ); float nh = saturate( dot( geometryNormal, hv ) ), lh = saturate( dot( geometryViewDir, hv ) ), ra = material.roughness * material.roughness, r2 = ra * ra, dd = nh * nh * ( r2 - 1. ) + 1.; reflectedLight.directSpecular += irradiance * material.specularColor * min( 8., r2 / ( dd * dd * max( .1, lh * lh ) * ( 4. * ra + 2. ) ) ) * RECIPROCAL_PI; }");
+  const P = THREE.ShaderLib.physical, A = P.fragmentShader, a = A.indexOf("#include <lights_physical_fragment>"), z = "#include <lights_fragment_end>", b = A.indexOf(z) + z.length;
+  /* qualidade Baixa: luz direta e ambiente, com um brilho curto do sol */
+  const F = A.slice(0, a) + `{ vec3 P = - vViewPosition, D = vec3( 0. ), I = ambientLightColor; float ro = roughnessFactor, me = metalnessFactor;
+    #if defined( USE_LIGHT_PROBES )
+    I += getLightProbeIrradiance( lightProbe, normal );
+    #endif
+    #if NUM_HEMI_LIGHTS > 0
+    I += getHemisphereLightIrradiance( hemisphereLights[ 0 ], normal );
+    #endif
+    vec3 al = mix( diffuseColor.rgb, diffuseColor.rgb * .75 + .03, me );
+    #if NUM_DIR_LIGHTS > 0
+    { vec3 L = directionalLights[ 0 ].direction; float d = saturate( dot( normal, L ) ); D += d * directionalLights[ 0 ].color; if ( d > 0. && ro < .75 ) { float h = saturate( dot( normal, normalize( L + normalize( vViewPosition ) ) ) ); h *= h; h *= h; h *= h; h *= h; reflectedLight.directSpecular += directionalLights[ 0 ].color * mix( vec3( .05 ), diffuseColor.rgb, me ) * h * ( 1. - ro ) * .9; } }
+    #endif
+    #if NUM_POINT_LIGHTS > 0
+    for ( int i = 0; i < NUM_POINT_LIGHTS; i ++ ) if ( pointLights[ i ].color.r > 0. ) { vec3 v = pointLights[ i ].position - P; float l = length( v ); D += saturate( dot( normal, v / l ) ) * pointLights[ i ].color * getDistanceAttenuation( l, pointLights[ i ].distance, pointLights[ i ].decay ); }
+    #endif
+    #if NUM_SPOT_LIGHTS > 0
+    if ( spotLights[ 0 ].color.r > 0. ) { vec3 v = spotLights[ 0 ].position - P; float l = length( v ), c = dot( v / l, spotLights[ 0 ].direction ); D += saturate( dot( normal, v / l ) ) * spotLights[ 0 ].color * getSpotAttenuation( spotLights[ 0 ].coneCos, spotLights[ 0 ].penumbraCos, c ) * getDistanceAttenuation( l, spotLights[ 0 ].distance, spotLights[ 0 ].decay ); }
+    #endif
+    reflectedLight.directDiffuse = D * RECIPROCAL_PI * al; reflectedLight.indirectDiffuse = ( I * RECIPROCAL_PI + .24 ) * al; }` + A.slice(b);
+  Object.defineProperty(P, "fragmentShader", {get: () => leve() ? F : A, set(){}, enumerable: true, configurable: true});
+  const k = "cube_uv_reflection_fragment", i = S[k].indexOf("float mipF = fract( mip );"), j = S[k].lastIndexOf("}", S[k].lastIndexOf("#endif")); if (i > 0 && j > i) S[k] = S[k].slice(0, i) + "return vec4( bilinearCubeUV( envMap, sampleDir, floor( mip + .5 ) ), 1. ); " + S[k].slice(j); }
 /* celular: mesmo visual do computador, com sombras e capim num alcance um pouco menor */
 const SHR = TOUCH ? 34 : 42, SHQ = TOUCH ? 1536 : 2048, grassR = () => gfx ? TOUCH ? 52 : 62 : 42;
 /* sombras suaves: média usa borda macia fixa; alta abre a borda conforme a distância de quem faz a sombra */
@@ -616,15 +646,17 @@ const torch = new THREE.SpotLight("#fff2d0", 0, 34, .5, .6, 1.1); scene.add(torc
 /* a resolução desce um pouco quando o aparelho não acompanha, e volta quando sobra folga */
 const EFX = {po: 1, oc: 1, so: 1}; // poeira, cantos escuros e raios de sol: se o aparelho não acompanhar, os dois últimos desligam antes de a imagem perder nitidez
 const perf = {pausa: 0, slow: 0, k: 1, n: 0, t: 0, good: 0, bad: 0, fps: 60, low: false};
+/* linha pequena com a versão e o aparelho: ajuda a descobrir problemas por foto */
+let diagE = null, diagG = ""; function diag(){ if (!diagE) { const g = renderer.getContext(), e = g.getExtension("WEBGL_debug_renderer_info"); diagG = String(g.getParameter(e ? e.UNMASKED_RENDERER_WEBGL : g.RENDERER)).replace(/^ANGLE \(|, OpenGL.*$/g, "").slice(0, 48); diagE = ["gfxH", "gfx"].map(k => { const d = el("div", "muted"); d.style.fontSize = "13px"; $(k).after(d); return d; }); } const t = `Versão 37b · ${diagG} · ${perf.fps | 0} quadros/s · ${renderer.domElement.width}x${renderer.domElement.height}`; diagE.forEach(d => d.textContent = t); }
 function watchFps(ms){
   if (document.hidden || performance.now() < perf.pausa || ms > (TOUCH ? 1500 : 250)) { perf.n = perf.t = 0; return; } perf.n++; perf.t += ms; if (perf.t < 1500) return;
-  perf.fps = perf.n * 1000 / perf.t; perf.n = perf.t = 0; if (TOUCH && gfx && perf.fps < 20 && ++perf.slow > 1) { perf.slow = 0; gfx--; perf.k = 1; perf.bad = 0; setGfx(); aquece(); return; } const lo = TOUCH && perf.fps > 25 ? .72 : .55; if (perf.fps < (TOUCH ? perf.cap ? 25 : 40 : 46)) { perf.good = 0; perf.bad++; if (gfx && (EFX.so || EFX.oc)) { if (perf.bad > 1) { if (EFX.so) EFX.so = 0; else EFX.oc = 0; perf.bad = 0; } return; } if (perf.k === 1) perf.f0 = perf.fps;
+  perf.fps = perf.n * 1000 / perf.t; perf.n = perf.t = 0; if (TOUCH && gfx && perf.fps < 20 && ++perf.slow > 1) { perf.slow = 0; gfx--; perf.k = 1; perf.bad = 0; setGfx(); aquece(); return; } if (TOUCH) diag(); if (TOUCH && !gfx && perf.fps < 18 && perf.k > .45) { perf.k = Math.max(.45, perf.k * .6); perf.good = 0; perf.bad++; resize(); return; } const lo = TOUCH && perf.fps > 25 ? .72 : .55; if (perf.fps < (TOUCH ? perf.cap ? 25 : 40 : 46)) { perf.good = 0; perf.bad++; if (gfx && (EFX.so || EFX.oc)) { if (perf.bad > 1) { if (EFX.so) EFX.so = 0; else EFX.oc = 0; perf.bad = 0; } return; } if (perf.k === 1) perf.f0 = perf.fps;
     /* baixar a resolução não adiantou (celular economizando bateria trava em 30): volta a imagem nítida */
     if (TOUCH && !perf.cap && perf.k <= lo + .01 && perf.fps > 25 && perf.fps < perf.f0 * 1.1) { perf.cap = true; perf.k = 1; resize(); } else if (perf.k > lo + .01) { perf.k = Math.max(lo, perf.k * .85); resize(); } else if (gfx && perf.fps < (TOUCH ? 22 : 32) && perf.bad > 8) { gfx--; perf.bad = 0; perf.k = gfx ? 1 : .85; setGfx(); } }
   else if (perf.fps > 57 && perf.k < 1 && ++perf.good > 14 + perf.bad * 6) { perf.good = 0; perf.k = Math.min(1, perf.k * 1.12); resize(); }
 }
-function resize(){ const w = innerWidth, h = innerHeight; renderer.setPixelRatio(Math.min(devicePixelRatio, gfx > 1 || gfx && TOUCH ? 2 : gfx ? 1.5 : TOUCH ? 1.35 : 1.1) * perf.k); renderer.setSize(w, h, false); sizePost(); cam.aspect = w / h; cam.updateProjectionMatrix(); }
-function setGfx(){ loadMats(); loadRui(); const an = gfx && !ARB.t[2] ? ARMT[2] : null; if (ARM.normalMap !== an) { ARM.normalMap = an; ARM.needsUpdate = true; } Object.assign(TREEM, gfx ? {map: FOLHAS, alphaTest: .42, alphaToCoverage: true, side: THREE.DoubleSide} : {map: null, alphaTest: 0, alphaToCoverage: false, side: THREE.FrontSide}); mata(); renderer.shadowMap.enabled = !!gfx; sun.castShadow = !!gfx; [MAT, BODYM, STONEM, GROUNDM, TREEM, BLADEM, MERM, VEIM, RUIM, AVM].forEach(m => m.needsUpdate = true); marGfx(); GD.value = grassR(); skyU.cl.value = gfx ? 1 : 0; const q = gfx > 1 && !TOUCH ? 4096 : SHQ; if (sun.shadow.mapSize.x !== q) { sun.shadow.mapSize.set(q, q); sun.shadow.map?.dispose(); sun.shadow.map = null; } sun.shadow.radius = gfx > 1 ? 3 : 1; renderer.shadowMap.needsUpdate = true;
+function resize(){ const w = innerWidth, h = innerHeight; renderer.setPixelRatio(Math.min(devicePixelRatio, gfx > 1 || gfx && TOUCH ? 2 : gfx ? 1.5 : TOUCH ? 1.2 : 1.1) * perf.k); renderer.setSize(w, h, false); sizePost(); cam.aspect = w / h; cam.updateProjectionMatrix(); }
+function setGfx(){ loadMats(); loadRui(); const an = gfx && !ARB.t[2] ? ARMT[2] : null; if (ARM.normalMap !== an) { ARM.normalMap = an; ARM.needsUpdate = true; } Object.assign(TREEM, gfx ? {map: FOLHAS, alphaTest: .42, alphaToCoverage: true, side: THREE.DoubleSide} : {map: null, alphaTest: 0, alphaToCoverage: false, side: THREE.FrontSide}); mata(); if (TOUCH) VEIM.side = leve() ? THREE.FrontSide : THREE.DoubleSide; renderer.shadowMap.enabled = !!gfx; sun.castShadow = !!gfx; [MAT, BODYM, STONEM, GROUNDM, TREEM, BLADEM, MERM, VEIM, RUIM, AVM].forEach(m => m.needsUpdate = true); marGfx(); GD.value = grassR(); skyU.cl.value = gfx ? 1 : 0; const q = gfx > 1 && !TOUCH ? 4096 : SHQ; if (sun.shadow.mapSize.x !== q) { sun.shadow.mapSize.set(q, q); sun.shadow.map?.dispose(); sun.shadow.map = null; } sun.shadow.radius = gfx > 1 ? 3 : 1; renderer.shadowMap.needsUpdate = true;
   for (const k of ["gfx", "gfxH"]) chips($(k), ["Baixa", "Média", "Alta"].map(text => ({text})), gfx, i => { gfx = i; perf.k = 1; perf.bad = perf.good = 0; EFX.oc = EFX.so = 1; store.set(GFXK, gfx); perf.slow = 0; if (TOUCH) perf.pausa = performance.now() + 8000; setGfx(); aquece(); }); resize(); }
 addEventListener("resize", resize);
 /* brilho das luzes e cor final: a cena é desenhada numa imagem à parte e misturada no fim */
@@ -985,13 +1017,14 @@ function simples(g, c){ if (g.simp) return g.simp; const p = g.attributes.positi
   for (let i = 0; i < p.count; i++) { const a = n.getX(i), b = n.getY(i), e = n.getZ(i), A = Math.abs(a), B = Math.abs(b), E = Math.abs(e), f = A > B && A > E ? a > 0 ? 0 : 1 : B > E ? b > 0 ? 2 : 3 : e > 0 ? 4 : 5, k = ((q(p.getX(i)) * 1024 + q(p.getY(i))) * 1024 + q(p.getZ(i))) * 6 + f, w = M.get(k); if (w === undefined) { M.set(k, i); r[i] = i; } else r[i] = w; }
   for (let i = 0; i < N; i += 3) { const a = r[I ? I[i] : i], b = r[I ? I[i + 1] : i + 1], e = r[I ? I[i + 2] : i + 2]; if (a !== b && b !== e && a !== e) o.push(a, b, e); }
   const s = g.simp = new THREE.BufferGeometry(); for (const k in g.attributes) s.setAttribute(k, g.attributes[k]); s.setIndex(o); if (!g.boundingSphere) g.computeBoundingSphere(); s.boundingSphere = g.boundingSphere; return s; }
+const perto = g => g.perto ||= (() => { const q = g.simp; g.simp = null; const r = simples(g, .024); g.simp = q; return r; })();
 let LV = []; const LVP = new THREE.Vector3(); let lvOn = false;
 const troca = (o, far, c) => { const g = o.userData.g0 ||= o.geometry; o.geometry = far ? simples(g, c) : g; };
 function longe(far){ const on = leve(); if (!on && !lvOn) return; lvOn = on;
   for (const q of LV) { const s = q.o.geometry.boundingSphere || (q.o.geometry.computeBoundingSphere(), q.o.geometry.boundingSphere), m = q.o.isInstancedMesh; LVP.copy(m ? q.o.boundingSphere.center : s.center); if (!m) LVP.applyMatrix4(q.o.matrixWorld); const r = m ? q.o.boundingSphere.radius : s.radius, d = LVP.distanceTo(cam.position) - r; if (!m) q.o.visible = !on || d < far; troca(q.o, on && d > q.d, q.c); }
-  W?.cars.forEach(c => { const f = on && Math.hypot(c.x - cam.position.x, c.z - cam.position.z) > 16; if (c.lf !== f || c.lo !== c.o) { c.lf = f; c.lo = c.o; c.o.g.traverse(o => o.isMesh && o.material === VEIM && troca(o, f, .07)); } }); }
+  W?.cars.forEach(c => { const f = on && Math.hypot(c.x - cam.position.x, c.z - cam.position.z) > 16; if (c.lf !== (on ? f ? 2 : 1 : 0) || c.lo !== c.o) { c.lf = on ? f ? 2 : 1 : 0; c.lo = c.o; c.o.g.traverse(o => o.isMesh && o.material === VEIM && (o.geometry = !on ? o.userData.g0 || o.geometry : f ? simples(o.userData.g0 ||= o.geometry, .07) : perto(o.userData.g0 ||= o.geometry))); } }); }
 function drawLand(){
-  LV.forEach(q => { const g = q.o.userData.g0; if (!g) return; q.o.geometry = g; g.simp?.dispose(); g.simp = null; }); LV = [];
+  LV.forEach(q => { const g = q.o.userData.g0; if (!g) return; q.o.geometry = g; g.simp?.dispose(); g.simp = null; }); LV = []; if (TOUCH) perf.pausa = performance.now() + 5000; /* enquanto monta a ilha, não mede a velocidade */
   if (island) { scene.remove(island); island.traverse(o => { if (o.userData.own) o.geometry.dispose(); o.dispose?.(); }); }
   ENV = matOf; island = new THREE.Group(); scene.add(island); inst = [];
   turf = []; const w = GRID + 1, R = seeded(T.seed + 5), H = T.H, hat = (i, j) => H[clamp(j, 0, GRID) * w + clamp(i, 0, GRID)];
